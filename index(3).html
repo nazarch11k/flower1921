@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Для тебе</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden}
+canvas{display:block;width:100%;height:100%;touch-action:manipulation}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// ===== НАЛАШТУВАННЯ =====
+const WORD   = "длятебе♥";     // з чого складається квітка (можна ім'я)
+const CAPTION = "для тебе 🌸";  // підпис унизу
+const COLOR  = [255, 30, 120];  // колір пелюсток (R,G,B)
+// [кількість пелюсток, довжина, нахил угору, зсув по колу]
+const LAYERS = [[6,1.00,0.12,0.00],[5,0.80,0.55,0.55],[5,0.58,0.98,0.10],[3,0.36,1.30,0.60]];
+
+if (window.Telegram?.WebApp) { Telegram.WebApp.ready(); Telegram.WebApp.expand(); }
+
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const layer = document.createElement('canvas'), lx = layer.getContext('2d');
+const glow = document.createElement('canvas'), gx = glow.getContext('2d');
+let W, H, dpr, cell, cols, rows, R;
+function resize(){
+  dpr = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  for (const c of [cv, layer]) { c.width = W*dpr; c.height = H*dpr; }
+  glow.width = Math.ceil(W/6); glow.height = Math.ceil(H/6);
+  R = Math.min(W*0.46, H*0.33);        // радіус квітки на екрані
+  cell = Math.max(4.5, R/32);          // розмір однієї літери
+  cols = Math.ceil(W/cell); rows = Math.ceil(H/cell);
+}
+addEventListener('resize', resize); resize();
+
+const clamp = x => Math.max(0, Math.min(1, x));
+const ease = x => { x = clamp(x); return x*x*(3-2*x); };
+const mix = (a,b,k) => a + (b-a)*k;
+
+// точка пелюстки: u — від центру до краю, v — упоперек (-1..1)
+function petal([k,len,tiltOpen,shift], i, u, v, bloom){
+  const phi = 6.2832*i/k + shift;
+  const tilt = mix(1.45, tiltOpen, bloom);
+  const width = len*0.50*Math.pow(Math.sin(Math.PI*Math.min(u*0.86+0.02,1)),0.7);
+  const r = u*len*Math.cos(tilt) - 0.16*u*u*u*len*bloom + 0.04;
+  const y = u*len*Math.sin(tilt) + 0.20*v*v*width + 0.10*u*u*len - 0.12;
+  const s = v*width;
+  return [r*Math.cos(phi) - s*Math.sin(phi), y, r*Math.sin(phi) + s*Math.cos(phi)];
+}
+
+function project([x,y,z], yaw){
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const X = x*c - z*s, Z = x*s + z*c;
+  const p = 0.95;                       // нахил камери
+  const Y = y*Math.cos(p) - Z*Math.sin(p);
+  const D = y*Math.sin(p) + Z*Math.cos(p);  // більше = ближче
+  const f = 3.6/(3.6-D);
+  return [W/2 + X*R*f, H*0.45 - Y*R*f, D];
+}
+
+function buildFlower(t){
+  const bloom = ease((t-0.3)/4), yaw = t*0.4;
+  const depth = new Float32Array(cols*rows).fill(-1e9);
+  const light = new Float32Array(cols*rows);
+  for (const L of LAYERS) for (let i=0;i<L[0];i++){
+    const NU = Math.ceil(70*L[1])+8, NV = Math.ceil(56*L[1])+8;
+    for (let a=0;a<=NU;a++) for (let b=0;b<=NV;b++){
+      const u = a/NU, v = b/NV*2-1;
+      const p = petal(L,i,u,v,bloom);
+      const [sx,sy,d] = project(p,yaw);
+      const gxi = sx/cell|0, gyi = sy/cell|0;
+      if (gxi<0||gyi<0||gxi>=cols||gyi>=rows) continue;
+      const n = gyi*cols+gxi;
+      if (d <= depth[n]) continue;
+      // нормаль для освітлення
+      const A = petal(L,i,u+0.01,v,bloom), B = petal(L,i,u,v+0.02,bloom);
+      const e = [A[0]-p[0],A[1]-p[1],A[2]-p[2]], f = [B[0]-p[0],B[1]-p[1],B[2]-p[2]];
+      const nx = e[1]*f[2]-e[2]*f[1], ny = e[2]*f[0]-e[0]*f[2], nz = e[0]*f[1]-e[1]*f[0];
+      const m = Math.hypot(nx,ny,nz) || 1;
+      const diff = Math.abs((-0.5*nx + 0.7*ny + 0.5*nz)/m);
+      const edge = Math.max(Math.pow(u,8), Math.pow(Math.abs(v),6));   // світлий край
+      const vein = 0.05*Math.cos(v*14)*u;
+      depth[n] = d;
+      light[n] = clamp(0.02 + 0.34*u*u + 0.30*Math.pow(diff,3) + 0.50*edge + vein);
+    }
+  }
+  const out = [];
+  for (let y=0;y<rows;y++) for (let x=0;x<cols;x++){
+    const n = y*cols+x;
+    if (depth[n] > -1e8) out.push({x:x*cell, y:y*cell, l:light[n], ch:WORD[(x+y*3)%WORD.length]});
+  }
+  return out;
+}
+
+function color(l, a){
+  const w = clamp((l-0.68)/0.3);                 // відблиски біліють
+  const k = 0.22 + 0.78*clamp(l/0.68);
+  return `rgba(${mix(COLOR[0]*k,255,w)|0},${mix(COLOR[1]*k,240,w)|0},${mix(COLOR[2]*k,248,w)|0},${a})`;
+}
+
+function draw(chars, alpha){
+  lx.setTransform(dpr,0,0,dpr,0,0);
+  lx.clearRect(0,0,W,H);
+  lx.font = `bold ${cell*1.25}px ui-monospace,Menlo,monospace`;
+  lx.textBaseline = 'top';
+  for (const c of chars){ lx.fillStyle = color(c.l, alpha); lx.fillText(c.ch, c.x, c.y); }
+  gx.clearRect(0,0,glow.width,glow.height);
+  gx.drawImage(layer,0,0,glow.width,glow.height);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = '#000'; ctx.fillRect(0,0,cv.width,cv.height);
+  ctx.drawImage(layer,0,0);
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.globalAlpha = 0.6; ctx.drawImage(glow,0,0,cv.width,cv.height);
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+}
+
+const BLOOM_END = 11, CYCLE = 14;
+let start = performance.now(), parts = null, last = start;
+cv.addEventListener('click', () => { start = performance.now(); parts = null; });
+
+function frame(now){
+  let t = (now-start)/1000;
+  const dt = Math.min(0.05,(now-last)/1000); last = now;
+  if (t > CYCLE){ start = now; t = 0; parts = null; }
+  if (t < BLOOM_END){
+    parts = null;
+    draw(buildFlower(t), ease(t/1.2));
+  } else {                                        // розсипання на частинки
+    if (!parts) parts = buildFlower(BLOOM_END).map(c => {
+      const a = Math.atan2(c.y-H*0.45, c.x-W/2) + Math.random()-0.5;
+      const s = 20 + Math.random()*90;
+      return {...c, vx:Math.cos(a)*s, vy:Math.sin(a)*s, ph:Math.random()*6.28};
+    });
+    for (const p of parts){
+      p.x += p.vx*dt; p.y += p.vy*dt + Math.sin(t*3+p.ph)*18*dt; p.vy -= 25*dt;
+    }
+    draw(parts, 1 - ease((t-BLOOM_END)/(CYCLE-BLOOM_END)));
+  }
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.globalAlpha = ease((t-3)/2) * (1-ease((t-BLOOM_END)/2));
+  ctx.fillStyle = '#ffd6e7'; ctx.textAlign = 'center';
+  ctx.font = 'italic 26px Georgia,serif';
+  ctx.fillText(CAPTION, W/2, H*0.86);
+  ctx.globalAlpha = 1; ctx.setTransform(1,0,0,1,0,0);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
